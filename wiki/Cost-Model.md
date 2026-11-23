@@ -92,7 +92,7 @@ weighted_tokens = token_weights.output * output_tokens
 per_1M_tokens_by_kind_usd.<kind> = token_weights.<kind> * total_usd / weighted_tokens * 1e6
 ```
 
-`cached_input_tokens` is the input served from the KV cache (`raw_kvc_hit_tokens`); the rest is recomputed.
+`cached_input_tokens` is the input served from the KV cache (`raw_kvc_hit_tokens`); the rest is recomputed. Where the default weights come from: [`token_weights`](#per-session-cost).
 
 ## Plots
 
@@ -206,7 +206,11 @@ Profiles are dated JSON snapshots under `cost-profiles/`, so a run's cost is rep
 
 Prices are per hour for the whole instance, in US dollars (the report's `_usd` keys; a profile in another `currency` is rejected).
 
-No profile ships with the repository. To try the cost layer, save the example above as a file (e.g. `cost-profiles/cloud/aws-example.json`) and point `cost.profile` to it: `configs/defaults.json` then runs on one `p5.48xlarge`, 1 of 8 GPUs used.
+The example above is `cost-profiles/aws-example.json`; its prices are a dated snapshot, not current. `configs/defaults_cost_example.json` is `configs/defaults.json` priced with it, on one `p5.48xlarge`, 1 of 8 GPUs used:
+
+```shell
+uv run opal/main.py -c configs/defaults_cost_example.json
+```
 
 ## See also
 
