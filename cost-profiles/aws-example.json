@@ -1,0 +1,13 @@
+{
+  "name": "aws",
+  "kind": "cloud",
+  "currency": "USD",
+  "price_unit": "hour",
+  "snapshot_date": "2026-10-09",
+  "instances": {
+    "p5.48xlarge": {
+      "accelerator": "H100", "accelerator_count": 8, "vcpus": 192.0, "memory_gib": 2048.0,
+      "prices": {"us-east-1": {"on_demand": 55.04, "spot": 26.9431}}
+    }
+  }
+}
