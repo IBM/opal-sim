@@ -26,7 +26,7 @@ Simulates a synthetic retrieval-augmented-generation workload designed to exerci
 
 1. At init, a shared **system prompt** (`system_prompt_size` tokens) is hashed once and reused as the prefix of every request.
 2. A corpus (pool) of `num_documents` documents (each `document_size` tokens) is generated.
-3. Each request selects `docs_per_request` distinct documents at random, sorts them and concatenates them: `system_prompt + doc_1 + doc_2 + ... `.
+3. Each request selects `docs_per_request` distinct documents at random, sorts them and concatenates them with an optional trailing user request: `system_prompt + doc_1 + doc_2 + ... + user_request`. When `user_request_size > 0`, a fresh unique token-ID suffix is appended after the shared prefix.
 4. Requests are submitted at `request_rate` (requests/sec), optionally with `jitter` for inter-arrival variance, up to `max_concurrent_requests` in flight at once.
 
 Because documents are reused across requests but combined in different random subsets, the workload produces partial prefix matches (system prompt always hits; documents hit only when re-selected) — useful for testing tiered KV-cache lookup that has to find non-contiguous chunks across tiers.
@@ -39,6 +39,7 @@ Because documents are reused across requests but combined in different random su
 | `document_size` | `16384` | Tokens per document. |
 | `system_prompt_size` | `1024` | Tokens in the shared system prompt (prepended to every request). |
 | `docs_per_request` | `4` | Number of distinct documents concatenated per request. Must be ≤ `num_documents`. |
+| `user_request_size` | `0` | Optional unique trailing user-request tokens appended after the shared `system_prompt + docs` prefix. `0` preserves existing behavior; positive values allocate fresh unique token IDs per request. |
 | `output_tokens` | `128` | Fixed decode/output length for every request. |
 | `request_rate` | `1.0` | Requests per second (mean, before jitter). |
 | `jitter` | `0.0` | Inter-arrival variance; `0` = fixed interval, up to `1.0` = high variance. |
@@ -70,7 +71,7 @@ Because documents are reused across requests but combined in different random su
 }
 ```
 
-With these settings, total context per request = `1024 + 4*16384 = 66,560` tokens, with the 1024-token system prompt and any previously-selected documents eligible for cache reuse.
+With these settings (and default `user_request_size = 0`), total context per request = `1024 + 4*16384 = 66,560` tokens, with the 1024-token system prompt and any previously-selected documents eligible for cache reuse. Setting `user_request_size > 0` adds that many uncacheable trailing tokens per request.
 
 ## Unique prefix combinations
 
