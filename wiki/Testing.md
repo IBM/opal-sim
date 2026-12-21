@@ -81,6 +81,11 @@ Uses a fake SimPy environment (`MockEnv`) with a seeded RNG (`np.random.default_
 - **`test_document_hashes_are_cached_and_reused`** — calling `_get_or_create_doc_hashes` twice for the same document index returns the identical (cached) hash list, and only one entry is added to the internal doc-hash table.
 - **`test_document_hashes_are_disjoint_across_documents`** — hashes generated for two different document indices never overlap.
 - **`test_generate_requests_stops_after_total_requests`** — running the `generate_requests()` SimPy process against a fake queue emits exactly `total_requests` `LLMRequest` objects, marks the workload finished, and sets `request_id` to the expected count.
+- **`test_default_user_request_size_preserves_hashes_across_requests`**: confirms default `user_request_size == 0` preserves length and produces identical hash sequences across two requests selecting the same documents.
+- **`test_rejects_negative_user_request_size`**: negative `user_request_size` raises `ValueError`.
+- **`test_rejects_bool_user_request_size`**: boolean `user_request_size` values (`True`, `False`) raise `ValueError`.
+- **`test_user_request_size_appends_unique_trailing_hashes`**: with `user_request_size > 0`, two requests selecting the same documents share the exact `system_prompt + docs` prefix while their trailing suffixes are disjoint from each other, from the system prompt, and from all document hashes (including documents materialized lazily on a later request).
+- **`test_generate_requests_sets_input_length_with_user_request_size`**: running `generate_requests()` with `user_request_size > 0` sets each `LLMRequest.input_length` (and `hash_ids` length) to `system_prompt_size + docs_per_request * document_size + user_request_size`.
 
 ### `tests/test_stage_statistics.py` — per-stage statistics collection
 

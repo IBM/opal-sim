@@ -14,10 +14,11 @@ class RAGWorkload(AbstractWorkload):
     """Simulates RAG requests.
 
     Each request is composed of a shared system prompt followed by N randomly
-    selected documents (without replacement within a request). Hash IDs for
-    the system prompt and for each document are generated once and cached in
-    an internal hash table so that repeated selection of the same document
-    yields the same hash sequence (enabling prefix-cache reuse).
+    selected documents (without replacement within a request), and optionally a
+    unique trailing user request. Hash IDs for the system prompt and for each
+    document are generated once and cached in an internal hash table so that
+    repeated selection of the same document yields the same hash sequence
+    (enabling prefix-cache reuse).
 
     Example workload stage configuration (JSON):
 
@@ -31,6 +32,7 @@ class RAGWorkload(AbstractWorkload):
                   "document_size": 16384,
                   "system_prompt_size": 1024,
                   "docs_per_request": 4,
+                  "user_request_size": 0,
                   "output_tokens": 128,
                   "request_rate": 2.0,
                   "jitter": 0.0,
@@ -61,6 +63,10 @@ class RAGWorkload(AbstractWorkload):
         self.system_prompt_size = int(params.get("system_prompt_size", 1024))
         self.output_tokens = int(params.get("output_tokens", 128))
         self.docs_per_request = int(params.get("docs_per_request", 4))
+        raw_user_request_size = params.get("user_request_size", 0)
+        if isinstance(raw_user_request_size, bool):
+            raise ValueError(f"user_request_size ({raw_user_request_size}) must be a non-negative integer")
+        self.user_request_size = int(raw_user_request_size)
 
         self.request_rate = float(params.get("request_rate", 1.0))
         self.request_interval = 1.0 / self.request_rate
@@ -73,6 +79,8 @@ class RAGWorkload(AbstractWorkload):
             raise ValueError(
                 f"docs_per_request ({self.docs_per_request}) cannot exceed " f"num_documents ({self.num_documents})"
             )
+        if self.user_request_size < 0:
+            raise ValueError(f"user_request_size ({self.user_request_size}) cannot be negative")
 
         # Monotonic hash-id allocator: every call returns a fresh unique int.
         self._next_hash_id = 0
@@ -90,9 +98,9 @@ class RAGWorkload(AbstractWorkload):
         self.log.info(
             f"Initialized {self.name}: num_documents={self.num_documents}, "
             f"document_size={self.document_size}, system_prompt_size={self.system_prompt_size}, "
-            f"docs_per_request={self.docs_per_request}, output_tokens={self.output_tokens}, "
-            f"request_rate={self.request_rate}, total_requests={self.total_requests}, "
-            f"max_concurrent_requests={self.max_concurrent_requests}"
+            f"docs_per_request={self.docs_per_request}, user_request_size={self.user_request_size}, "
+            f"output_tokens={self.output_tokens}, request_rate={self.request_rate}, "
+            f"total_requests={self.total_requests}, max_concurrent_requests={self.max_concurrent_requests}"
         )
 
     def __str__(self):
@@ -122,10 +130,12 @@ class RAGWorkload(AbstractWorkload):
         return [int(i) for i in chosen]
 
     def _build_request_hashes(self) -> list[int]:
-        """Assemble the full hash-id sequence: system prompt followed by selected documents."""
+        """Assemble the full hash-id sequence: system prompt, selected documents, and optional user request."""
         hash_ids: list[int] = list(self._system_prompt_hashes)
         for doc_idx in self._select_documents():
             hash_ids.extend(self._get_or_create_doc_hashes(doc_idx))
+        if self.user_request_size > 0:
+            hash_ids.extend(self._allocate_hashes(self.user_request_size))
         return hash_ids
 
     def _intra_request_delay(self) -> float:
