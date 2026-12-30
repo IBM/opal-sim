@@ -150,9 +150,9 @@ class Router:
         self.log.debug(f"Breaking the per second stats loop at {self.sim_env.now}")
 
     def _policy_leastloaded(self, req: LLMRequest):
-        queue_size = min(self._outstanding_requests_per_worker.values())
-        worker = next((k for k, v in self._outstanding_requests_per_worker.items() if v == queue_size), None)
-        return worker
+        outstanding = self._outstanding_requests_per_worker
+        worker_id = min(self._active_workers, key=outstanding.__getitem__, default=None)
+        return self._active_workers.get(worker_id)
 
     def _policy_random(self, req: LLMRequest | None = None):
         worker = self._active_workers[self.rng.choice(self._active_worker_ids)]
