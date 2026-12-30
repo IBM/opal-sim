@@ -72,6 +72,10 @@ Uses a minimal fake SimPy environment (`MockEnv`) to drive `AbstractDevice` / `O
 - **`test_measured_bw`** — issuing 1000 concurrent requests of a fixed size, the measured aggregate bandwidth never exceeds the device's configured bandwidth.
 - **`test_interrupt_bw`** — regression test for the bandwidth manager's interrupt path: a resident large request is mid-transfer when a second request registers partway through; the second request's actual transfer time can never beat the bandwidth-imposed floor (`size / BW`) no matter what else is in flight, i.e. no "fake credit" is handed out on interruption.
 
+### `tests/test_router.py` — request routing
+
+- **`test_least_loaded_dispatches_to_idle_worker`** runs two overlapping requests with two workers. Both requests finish and each worker gets one.
+
 ### `tests/test_rag_workload.py` — RAG workload request generation
 
 Uses a fake SimPy environment (`MockEnv`) with a seeded RNG (`np.random.default_rng(42)`) to test `RAGWorkload` in isolation, via a `make_workload()` helper with small defaults (10 documents, 4 docs/request, 5 total requests).
