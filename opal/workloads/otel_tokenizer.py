@@ -5,9 +5,18 @@ import os
 import json
 import logging
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 log = logging.getLogger("OtelTokenizer")
+
+
+@dataclass
+class ReplaySession:
+    trace_id: str
+    spans: list[dict]
+    base_time: datetime
+    branches: list[list[dict]]
 
 
 class OtelTokenizer:
@@ -250,53 +259,48 @@ class OtelTokenizer:
     @staticmethod
     def load_spans(trace_file: str) -> tuple[list[dict], datetime]:
         """Load and sort OTel spans from a JSON file. Returns (spans, base_time)."""
-        import json
-
         with open(trace_file, "r") as f:
-            data = json.load(f)
-
-        total_in_file = len(data.get("spans", []))
-        spans = [
-            s for s in data["spans"]
-            if "gen_ai.input.messages" in s.get("attributes", {})
-        ]
+            spans = OtelTokenizer.replayable_spans(json.load(f))
         if not spans:
             raise ValueError(f"No spans with gen_ai.input.messages found in {trace_file}")
+        return spans, OtelTokenizer.parse_iso(spans[0]["start_time"])
 
-        spans.sort(key=lambda s: s["start_time"])
-        base_time = OtelTokenizer.parse_iso(spans[0]["start_time"])
-
- #      log.debug(
- #           f"[load_spans] {trace_file}: {total_in_file} total spans, {len(spans)} with gen_ai.input.messages"
- #           f" | base_time={base_time.isoformat()}"
- #           f" | first span_id={spans[0].get('span_id','?')} trace_id={spans[0].get('trace_id','?')}"
- #           f" | last  span_id={spans[-1].get('span_id','?')} end_time={spans[-1].get('end_time','?')}"
- #           f" | wall_duration={(OtelTokenizer.parse_iso(spans[-1]['start_time']) - base_time).total_seconds():.3f}s"
- #       )
-        return spans, base_time
+    @staticmethod
+    def replayable_spans(group: dict) -> list[dict]:
+        """Select LLM calls and order them within one branch."""
+        spans = [s for s in group.get("spans", []) if "gen_ai.input.messages" in s.get("attributes", {})]
+        return sorted(spans, key=lambda s: OtelTokenizer.parse_iso(s["start_time"]))
 
     @staticmethod
     def load_sessions(trace_file: str) -> list[tuple[list[dict], datetime]]:
-        """Load a multi-session trace file (JSONL or JSON list) as a list of (spans, base_time) per session."""
-        import json
+        """Return the main spans and base time for callers expecting flat sessions."""
+        return [(session.spans, session.base_time) for session in OtelTokenizer.load_replay_sessions(trace_file)]
+
+    @staticmethod
+    def load_replay_sessions(trace_file: str, *, pretokenized: bool = False) -> list[ReplaySession]:
+        """Read closed-loop sessions with optional parallel branches."""
+
+        def read_group(group):
+            return group["turns"] if pretokenized else OtelTokenizer.replayable_spans(group)
 
         def _parse_session(obj):
-            spans = [
-                s for s in obj.get("spans", [])
-                if "gen_ai.input.messages" in s.get("attributes", {})
-            ]
+            spans = read_group(obj)
             if not spans:
                 return None
-            spans.sort(key=lambda s: s["start_time"])
-            base_time = OtelTokenizer.parse_iso(spans[0]["start_time"])
-            return (spans, base_time)
+            branches = [read_group(branch) for branch in obj.get("branches", [])]
+            return ReplaySession(
+                trace_id=obj["trace_id"] if pretokenized else spans[0].get("trace_id", obj.get("trace_id", "unknown")),
+                spans=spans,
+                base_time=OtelTokenizer.parse_iso(spans[0]["start_time"]),
+                branches=[branch for branch in branches if branch],
+            )
 
         sessions = []
         # add check trace_file exists and is not empty
         if not os.path.isfile(trace_file) or os.path.getsize(trace_file) == 0:
             raise ValueError(f"Trace file {trace_file} does not exist or is empty")
 
-        if trace_file.endswith(".jsonl"):
+        if pretokenized or trace_file.endswith(".jsonl"):
             with open(trace_file, "r") as f:
                 for line in f:
                     line = line.strip()
@@ -317,18 +321,6 @@ class OtelTokenizer:
                     sessions.append(result)
 
         if not sessions:
-            raise ValueError(f"No sessions with gen_ai.input.messages found in {trace_file}")
-
-        total_spans = sum(len(s) for s, _ in sessions)
-#        log.debug(
-#            f"[load_sessions] {trace_file}: {len(sessions)} sessions, {total_spans} total spans"
-#        )
-        for i, (spans, base_time) in enumerate(sessions):
-            trace_id = spans[0].get("trace_id", "?")
-            wall_end = spans[-1].get("end_time", "?")
-#            log.debug(
-#                f"[load_sessions]  session {i + 1}/{len(sessions)}"
-#                f" trace_id={trace_id} spans={len(spans)}"
-#                f" base_time={base_time.isoformat()} last_end={wall_end}"
-#            )
+            field = "turns" if pretokenized else "gen_ai.input.messages"
+            raise ValueError(f"No sessions with {field} found in {trace_file}")
         return sessions

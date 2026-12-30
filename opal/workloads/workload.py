@@ -5,8 +5,6 @@ import logging
 import json
 import math
 import os
-import re
-import numpy as np
 
 from opal.core.request import LLMRequest
 from opal.utils.util import generate_time_with_rate_variation
@@ -111,32 +109,6 @@ class ExponentialReqRate(UniformReqRate):
 
     def _intra_request_delay(self):
         return generate_time_with_rate_variation(self.request_rate, self._jitter)
-
-
-def _load_pretokenized_sessions(trace_file: str) -> list[tuple[list[dict], "datetime"]]:
-    """Load a pre-tokenized trace as the same (turns, base_time) shape load_sessions() returns.
-
-    Each turn is a drop-in for a raw span: it carries span_id/start_time/end_time
-    under the same names, plus the token fields Trace._turn_fields() reads.
-    """
-    from opal.workloads.otel_tokenizer import OtelTokenizer
-
-    sessions = []
-    with open(trace_file, "r") as f:
-        for line in f:
-            if not line.strip():
-                continue
-            session = json.loads(line)
-            turns = session["turns"]
-            if not turns:
-                continue
-            # replay reads the session id off the first span; ours is session-level
-            for turn in turns:
-                turn["trace_id"] = session["trace_id"]
-            sessions.append((turns, OtelTokenizer.parse_iso(turns[0]["start_time"])))
-    if not sessions:
-        raise ValueError(f"No sessions with turns found in {trace_file}")
-    return sessions
 
 
 class Trace(AbstractWorkload):
@@ -315,13 +287,14 @@ class Otel(AbstractWorkload):
         self.is_finished = False
         self._is_multi_session = False
 
+        from opal.workloads.otel_tokenizer import OtelTokenizer
+
         # Set for traces already tokenized by tools/agentic/tokenizer.py (they carry
         # token ids, so no tokenizer is loaded); raw OTel traces leave it False.
         self._pretokenized = bool(self.workload_params["workload_params"].get("pretokenized", False))
         if self._pretokenized:
             # tools/agentic/tokenizer.py always writes one session per line
             self._is_multi_session = True
-            self._otel_sessions = _load_pretokenized_sessions(self.trace_file)
             self.log.info(f"Trace {self.trace_file} is pre-tokenized; skipping tokenizer load")
         else:
             tokenizer_name = self.workload_params["workload_params"].get("tokenizer")
@@ -336,15 +309,16 @@ class Otel(AbstractWorkload):
                 f"and point trace_file at the resulting '-tokenized.jsonl' (the 'tokenizer' param "
                 f"is then unused). Same simulation, considerably faster startup."
             )
-            from opal.workloads.otel_tokenizer import OtelTokenizer
             self._otel_tokenizer = OtelTokenizer(tokenizer_name)
             self._is_multi_session = OtelTokenizer.is_multi_session(self.trace_file)
-            if self._is_multi_session:
-                self._otel_sessions = OtelTokenizer.load_sessions(self.trace_file)
-            else:
-                self._otel_spans, self._otel_base_time = OtelTokenizer.load_spans(self.trace_file)
 
-        if self._is_multi_session:
+        sessions = OtelTokenizer.load_replay_sessions(self.trace_file, pretokenized=self._pretokenized)
+        # A single JSON object with branches also needs closed-loop replay.
+        self._is_multi_session = self._is_multi_session or bool(sessions[0].branches)
+        if not self._is_multi_session:
+            self._otel_spans, self._otel_base_time = sessions[0].spans, sessions[0].base_time
+        else:
+            self._otel_sessions = sessions
             total_available_sessions = len(self._otel_sessions)
             if self.total_requests > 0:
                 self._otel_sessions = self._otel_sessions[: self.total_requests]
@@ -455,18 +429,18 @@ class Otel(AbstractWorkload):
         semaphore = simpy.Resource(self.simpy_env, capacity=capacity)
         active_processes = []
 
-        for session_idx, (spans, session_base_time) in enumerate(self._otel_sessions):
+        for session_idx, session in enumerate(self._otel_sessions):
             if self.opal_env.are_we_done():
                 break
-            trace_id = spans[0].get("trace_id", "?") if spans else "?"
+            num_spans = len(session.spans) + sum(map(len, session.branches))
             self.log.info(
                 f"[TRACE REPLAY] [Session {session_idx + 1}/{len(self._otel_sessions)}] queued"
-                f" | trace_id: {trace_id} spans: {len(spans)}"
-                f" | original time:{session_base_time.isoformat()}"
+                f" | trace_id: {session.trace_id} spans: {num_spans}"
+                f" | original time:{session.base_time.isoformat()}"
             )
             proc = safe_process(
                 self.simpy_env,
-                self._replay_session(spans, session_base_time, semaphore),
+                self._replay_session(session, semaphore),
             )
             active_processes.append(proc)
 
@@ -521,86 +495,89 @@ class Otel(AbstractWorkload):
             "prompt_tokens": int(attrs.get("gen_ai.usage.prompt_tokens", 0)),
         }
 
-    def _replay_session(self, spans, session_base_time, semaphore):
-        from opal.workloads.otel_tokenizer import OtelTokenizer
+    def _replay_session(self, session, semaphore):
+        from opal.utils.util import safe_process
 
-        trace_id = spans[0].get("trace_id", "unknown")
-        wall_session_start = spans[0].get("start_time", "?")
-        wall_session_end = spans[-1].get("end_time", "?")
         with semaphore.request() as req:
             yield req
-            session_sim_start = self.simpy_env.now
+            start = self.simpy_env.now
+            self.log.debug(f"[trace_replay][session={session.trace_id}] acquired semaphore at sim_time={start:.6f}s")
+            branches = [
+                safe_process(self.simpy_env, self._replay_branch(branch, session, start)) for branch in session.branches
+            ]
+            yield from self._replay_branch(session.spans, session, start)
+            for branch in branches:
+                yield branch
+            self.log.info(f"[TRACE REPLAY] [Session {session.trace_id}] finished")
+
+    def _replay_branch(self, spans, session, session_sim_start):
+        from opal.workloads.otel_tokenizer import OtelTokenizer
+
+        trace_id = session.trace_id
+        session_base_time = session.base_time
+        prev_wall_end_dt = None
+        for span_idx, span in enumerate(spans):
+            if self.opal_env.are_we_done():
+                break
+
+            span_id = span.get("span_id", "?")
+            parent_span_id = span.get("parent_span_id")
+            wall_start = span.get("start_time", "?")
+            wall_end = span.get("end_time", "?")
+
+            fields = self._turn_fields(span)
+            token_ids = fields["hash_ids"]
+            input_length = fields["input_length"]
+            output_token_ids = fields["output_token_ids"]
+            output_length = fields["output_length"]
+            op_name = fields["op_name"]
+            model = fields["model"]
+            prompt_tokens_attr = fields["prompt_tokens"]
+
+            wall_start_dt = OtelTokenizer.parse_iso(wall_start)
+            wall_end_dt = OtelTokenizer.parse_iso(wall_end)
+
+            if span_idx == 0:
+                # Sleep until the first span's wall_start relative to session base
+                delta = (wall_start_dt - session_base_time).total_seconds()
+                sleep_time = delta * self.multiplier_to_sec - (self.simpy_env.now - session_sim_start)
+            else:
+                # Sleep for inter-turn gap: time between previous span's end and this span's start
+                inter_turn = (wall_start_dt - prev_wall_end_dt).total_seconds()
+                sleep_time = inter_turn * self.multiplier_to_sec * self.inter_turn_multiplier
+
+            if sleep_time > 0:
+                yield self.simpy_env.timeout(sleep_time)
+
+            sim_submit_time = self.simpy_env.now
+
+            request = LLMRequest(
+                self.simpy_env, self.stage_id, input_length, hash_ids=token_ids, output_length=output_length
+            )
+            request.output_token_ids = output_token_ids
+            request.session_id = trace_id
+            request.span_id = span_id
+            request.trace_id = trace_id
+
+            self.generated_requests += 1
+            if span_idx == 0:
+                inter_turn_log = f"delta_from_session_base={(wall_start_dt - session_base_time).total_seconds():.6f}s"
+            else:
+                inter_turn_log = f"inter_turn_gap={(wall_start_dt - prev_wall_end_dt).total_seconds():.6f}s"
             self.log.debug(
-                f"[trace_replay][session={trace_id}] acquired semaphore at sim_time={session_sim_start:.6f}s"
-                f" | spans={len(spans)} wall_session_start={wall_session_start} wall_session_end={wall_session_end}"
-                f" | base_time={session_base_time.isoformat()}"
+                f"[TRACE REPLAY] [Session {trace_id}, Span {span_idx + 1}/{len(spans)}] submitted"
+                f" | req_id={request.id} span_id={span_id} parent_span_id={parent_span_id}"
+                f" | wall_start={wall_start} wall_end={wall_end}"
+                f" | op={op_name} model={model}"
+                f" | {inter_turn_log}"
+                f" sleep_time={sleep_time:.6f}s sim_submit_time={sim_submit_time:.6f}s"
+                f" | in={input_length} (attr={prompt_tokens_attr}) out={output_length}"
+                f" has_output_toks={output_token_ids is not None}"
             )
-            prev_wall_end_dt = None
-            for span_idx, span in enumerate(spans):
-                if self.opal_env.are_we_done():
-                    break
+            self.request_id += 1
+            yield self.req_router.input_queue.put(request)
 
-                span_id = span.get("span_id", "?")
-                parent_span_id = span.get("parent_span_id")
-                wall_start = span.get("start_time", "?")
-                wall_end = span.get("end_time", "?")
+            # Wait for span i to complete before sleeping inter-turn and submitting span i+1
+            yield request.has_completed
 
-                fields = self._turn_fields(span)
-                token_ids = fields["hash_ids"]
-                input_length = fields["input_length"]
-                output_token_ids = fields["output_token_ids"]
-                output_length = fields["output_length"]
-                op_name = fields["op_name"]
-                model = fields["model"]
-                prompt_tokens_attr = fields["prompt_tokens"]
-
-                wall_start_dt = OtelTokenizer.parse_iso(wall_start)
-                wall_end_dt = OtelTokenizer.parse_iso(wall_end)
-
-                if span_idx == 0:
-                    # Sleep until the first span's wall_start relative to session base
-                    delta = (wall_start_dt - session_base_time).total_seconds()
-                    sleep_time = delta * self.multiplier_to_sec - (self.simpy_env.now - session_sim_start)
-                else:
-                    # Sleep for inter-turn gap: time between previous span's end and this span's start
-                    inter_turn = (wall_start_dt - prev_wall_end_dt).total_seconds()
-                    sleep_time = inter_turn * self.multiplier_to_sec * self.inter_turn_multiplier
-
-                if sleep_time > 0:
-                    yield self.simpy_env.timeout(sleep_time)
-
-                sim_submit_time = self.simpy_env.now
-
-                request = LLMRequest(
-                    self.simpy_env, self.stage_id, input_length, hash_ids=token_ids, output_length=output_length
-                )
-                request.output_token_ids = output_token_ids
-                request.session_id = trace_id
-                request.span_id = span_id
-                request.trace_id = trace_id
-
-                self.generated_requests += 1
-                if span_idx == 0:
-                    inter_turn_log = f"delta_from_session_base={(wall_start_dt - session_base_time).total_seconds():.6f}s"
-                else:
-                    inter_turn_log = f"inter_turn_gap={(wall_start_dt - prev_wall_end_dt).total_seconds():.6f}s"
-                self.log.debug(
-                    f"[TRACE REPLAY] [Session {trace_id}, Span {span_idx + 1}/{len(spans)}] submitted"
-                    f" | req_id={request.id} span_id={span_id} parent_span_id={parent_span_id}"
-                    f" | wall_start={wall_start} wall_end={wall_end}"
-                    f" | op={op_name} model={model}"
-                    f" | {inter_turn_log}"
-                    f" sleep_time={sleep_time:.6f}s sim_submit_time={sim_submit_time:.6f}s"
-                    f" | in={input_length} (attr={prompt_tokens_attr}) out={output_length}"
-                    f" has_output_toks={output_token_ids is not None}"
-                )
-                self.request_id += 1
-                yield self.req_router.input_queue.put(request)
-
-                # Wait for span i to complete before sleeping inter-turn and submitting span i+1
-                yield request.has_completed
-
-                prev_wall_end_dt = wall_end_dt
-            self.log.info(
-                f"[TRACE REPLAY] [Session {trace_id}] finished"
-            )
+            prev_wall_end_dt = wall_end_dt
