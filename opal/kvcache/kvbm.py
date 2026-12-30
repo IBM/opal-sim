@@ -27,7 +27,7 @@ class OpalWorkerState:
         # only keeping track of the last update window
         self._last_sys_update = sys_event
 
-    def match_prompt(self, hashes: list[int]):
+    def match_prompt(self, hashes: list[bytes]):
         matched_hashes = []
         for h in hashes:
             if h in self._prefix_set:
@@ -58,7 +58,7 @@ class KVBM:
         # Performance optimization: Reverse index from chunk_hash to worker_ids
         # This allows O(chunks) lookup instead of O(workers) for prefix matching
         # Key: chunk_hash (from KVCEvent), Value: set of worker_ids that have this chunk
-        self._chunk_to_workers: dict[int, set[int]] = {}
+        self._chunk_to_workers: dict[bytes, set[int]] = {}
 
     def _get_chunker_function(self):
         # -1 signifies that this is the global instance in printing

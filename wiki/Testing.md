@@ -82,6 +82,14 @@ Uses a fake SimPy environment (`MockEnv`) with a seeded RNG (`np.random.default_
 - **`test_document_hashes_are_disjoint_across_documents`** — hashes generated for two different document indices never overlap.
 - **`test_generate_requests_stops_after_total_requests`** — running the `generate_requests()` SimPy process against a fake queue emits exactly `total_requests` `LLMRequest` objects, marks the workload finished, and sets `request_id` to the expected count.
 
+### `tests/test_kvbm_maxprefix.py` — KVBM prefix scoring and MaxPrefix routing
+
+Uses a minimal in-memory storage backend with a fake immediate I/O device and a synthetic `OpalTokenDatabase`, so no full simulator or network access is required.
+
+- **`test_scorer_uses_deterministic_chunk_digest`** — `OpalStorageBackend.submit_put_task()` emits the same raw `bytes` chunk digest produced by `process_tokens()` in `KVCEvent.chunk_hash`, rather than a salted Python `hash()`.
+- **`test_scorer_matches_chunks_inserted_through_storage_backend`** — after inserting chunks through the storage backend, `KVBM.scorer()` scores the owning worker (covers both raw digest and `OpalCacheEngineKey` inputs).
+- **`test_maxprefix_routes_to_worker_with_cached_prefix`** — `Router._policy_maxprefix()` selects the worker with the cached prefix instead of falling back to random routing.
+
 ### `tests/test_stage_statistics.py` — per-stage statistics collection
 
 - **`TestStageStatisticsKVCHitTokens`**:

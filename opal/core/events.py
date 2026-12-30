@@ -21,7 +21,7 @@ class OpalInfraEvent(ABC):
 class KVCEvent(OpalInfraEvent):
     # This will happen whenever there is a new event
     # It can also be aggregated to decrease the load on the system
-    chunk_hash: int
+    chunk_hash: bytes
     src_tier: int
     dst_tier: int
     eventType: KVCEventType

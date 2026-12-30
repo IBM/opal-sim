@@ -547,7 +547,7 @@ class OpalStorageBackend:
 
     def submit_put_task(
         self,
-        key: OpalCacheEngineKey,
+        key: Union[OpalCacheEngineKey, bytes],
         memory_obj: OpalMemoryObj,
     ) -> Generator[simpy.Event, None, KVCEvent]:
         # reflect the capacity decrease up-front
@@ -560,7 +560,8 @@ class OpalStorageBackend:
         # insert the object in the index
         self._index[key] = memory_obj
         # allocate KVCache event here and return it
-        e = KVCEvent(self.worker_id, hash(key), -1, self.tier_index, KVCEventType.INSERT)
+        chunk_hash = key.chunk_hash if isinstance(key, OpalCacheEngineKey) else key
+        e = KVCEvent(self.worker_id, chunk_hash, -1, self.tier_index, KVCEventType.INSERT)
         return e
 
     def batched_put_callback(self, future: Future, keys: List[OpalCacheEngineKey]):
