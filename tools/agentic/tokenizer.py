@@ -100,14 +100,18 @@ def tokenize_span(tokenizer: OtelTokenizer, span: dict) -> dict:
 
 def tokenize_session(tokenizer: OtelTokenizer, session: dict) -> dict | None:
     """Tokenize every replayable span in a session, or None if it has none."""
-    spans = [s for s in session.get("spans", []) if "gen_ai.input.messages" in s.get("attributes", {})]
+    spans = OtelTokenizer.replayable_spans(session)
     if not spans:
         return None
-    spans.sort(key=lambda s: s["start_time"])
-    return {
+    result = {
         "trace_id": spans[0].get("trace_id", session.get("trace_id")),
         "turns": [tokenize_span(tokenizer, s) for s in spans],
     }
+    for branch in session.get("branches", []):
+        turns = [tokenize_span(tokenizer, s) for s in OtelTokenizer.replayable_spans(branch)]
+        if turns:
+            result.setdefault("branches", []).append({"turns": turns})
+    return result
 
 
 def main():
@@ -140,10 +144,12 @@ def main():
                 continue
             fout.write(json.dumps(result) + "\n")
             written += 1
-            turns += len(result["turns"])
+            groups = [result, *result.get("branches", [])]
+            count = sum(len(group["turns"]) for group in groups)
+            turns += count
             log.info(
-                f"session {written} trace_id={result['trace_id']} turns={len(result['turns'])} "
-                f"input_tokens={sum(t['input_length'] for t in result['turns'])} "
+                f"session {written} trace_id={result['trace_id']} turns={count} "
+                f"input_tokens={sum(t['input_length'] for group in groups for t in group['turns'])} "
                 f"elapsed={time.monotonic() - started:.1f}s"
             )
             if args.limit and written >= args.limit:

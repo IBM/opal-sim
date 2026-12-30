@@ -82,6 +82,12 @@ Uses a fake SimPy environment (`MockEnv`) with a seeded RNG (`np.random.default_
 - **`test_document_hashes_are_disjoint_across_documents`** — hashes generated for two different document indices never overlap.
 - **`test_generate_requests_stops_after_total_requests`** — running the `generate_requests()` SimPy process against a fake queue emits exactly `total_requests` `LLMRequest` objects, marks the workload finished, and sets `request_id` to the expected count.
 
+### `tests/test_otel_branches.py` — parallel agent replay
+
+Uses a SimPy router with deterministic completion times to check concurrent branch starts,
+per-branch completion waits and inter-turn delays, and release of a shared session slot.
+Exercises raw and pre-tokenized traces and verifies the span limit for a flat JSON object.
+
 ### `tests/test_stage_statistics.py` — per-stage statistics collection
 
 - **`TestStageStatisticsKVCHitTokens`**:

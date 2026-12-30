@@ -88,7 +88,41 @@ Add a stage with `"type": "otel"` under `workload.stages`. The two required para
 | `inter_turn_multiplier` | no | `1` | Multi-session only. Scales **only** the gap between a turn finishing and the next turn's wall start. `0` replays a session's turns back-to-back. |
 | `max_concurrent_sessions` | no | `10` | Multi-session only. Max sessions replaying at once (FIFO semaphore). `-1` starts all sessions concurrently. |
 
-Single- vs. multi-session mode is detected automatically from the trace. In multi-session mode, turns **within** a session are replayed strictly in order — each turn is submitted only after the previous one completes — while up to `max_concurrent_sessions` sessions run in parallel.
+A single raw JSON object without branches uses timestamp-based replay. JSONL, JSON lists,
+pre-tokenized traces and single objects with branches use closed-loop replay. Each sequence
+waits for its previous request to complete before applying the recorded inter-turn gap.
+
+### Parallel sub-agents
+
+Keep the main agent's calls in `spans`. Add one entry in `branches` per independent
+sub-agent, with timestamps on the same clock as the main agent. For example, this
+session starts a sub-agent 250 ms after the first main request, even if that request
+is still running.
+
+```json
+{
+  "trace_id": "agent-1",
+  "spans": [
+    {"span_id": "main", "start_time": "2026-01-01T00:00:00Z", "end_time": "2026-01-01T00:00:01Z",
+     "attributes": {"gen_ai.input.messages": "[{\"role\":\"user\",\"content\":\"Plan a trip\"}]"}}
+  ],
+  "branches": [
+    {"spans": [
+      {"span_id": "child", "start_time": "2026-01-01T00:00:00.250Z", "end_time": "2026-01-01T00:00:02Z",
+       "attributes": {"gen_ai.input.messages": "[{\"role\":\"user\",\"content\":\"Check trains\"}]"}}
+    ]}
+  ]
+}
+```
+
+Offsets are relative to the first main request and start counting when the session
+acquires a slot. `multiplier_to_sec` scales offsets and gaps. `inter_turn_multiplier`
+only scales gaps within each sequence. The main agent and its branches share one
+`trace_id` and one slot until every sequence completes. A session counts once toward
+`total_requests`. Leave each call in just one sequence to avoid replaying it twice.
+
+The pre-tokenizer preserves this structure, replacing `spans` with `turns` in the
+main sequence and in each branch. Flat sessions need no changes.
 
 ### Pre-tokenizing a trace (recommended)
 
