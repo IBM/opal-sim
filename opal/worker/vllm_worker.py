@@ -1165,8 +1165,10 @@ class LLMWorkerVLLMScheduler:
         if completed_count > 0:
             yield safe_process(self.simpy_env, self._handle_completed_requests())
 
-            # Step 6: Try to add new requests to fill the slots
-            yield safe_process(self.simpy_env, self._build_batch(self.current_batch))
+        # Step 6: Rebuild the batch every step. Chunked prefill and decode
+        # requests need their token budget and GPU KV blocks recomputed even
+        # when no request completed in this step.
+        yield safe_process(self.simpy_env, self._build_batch(self.current_batch))
 
     def _can_issue_kvc_fetch(self, kvc_blocks: int) -> bool:
         """
