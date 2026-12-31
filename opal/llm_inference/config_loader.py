@@ -300,7 +300,7 @@ def estimate_params(cfg: dict) -> ParamEstimate:
             pattern_token = str(layer_pattern[i]).lower()
             is_layer_mamba = pattern_token in ("m", "mamba")
             is_layer_attention = pattern_token in ("*", "attention", "attn")
-            is_layer_ffn_only = pattern_token in ("-", "mlp", "ffn")
+            is_layer_ffn_only = pattern_token in ("e", "moe", "-", "mlp", "ffn")
             if not (is_layer_mamba or is_layer_attention or is_layer_ffn_only):
                 raise ValueError(
                     f"estimate_params: layer {i} has unrecognized pattern token "
