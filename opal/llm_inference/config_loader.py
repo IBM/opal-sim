@@ -373,7 +373,7 @@ def estimate_params(cfg: dict) -> ParamEstimate:
             # Nemotron-H/-Ultra style: the pattern is exclusive -- each layer
             # is exactly one of {mamba, attention, MoE-FFN}, confirmed
             # against real tensor names.
-            current_layer_is_moe = is_moe and not is_layer_mamba and not is_layer_attention
+            current_layer_is_moe = pattern_token in ("e", "moe")
         else:
             current_layer_is_moe = is_moe and (i >= num_dense_layers)
             if "jamba" in model_type:
@@ -381,6 +381,12 @@ def estimate_params(cfg: dict) -> ParamEstimate:
                 current_layer_is_moe = i % exp_period == 0
 
         if current_layer_is_moe:
+            if num_experts <= 0:
+                raise UnsupportedModelError(
+                    f"estimate_params: layer {i} is classified as MoE "
+                    f"(model_type={model_type!r}) but n_routed_experts/num_experts "
+                    f"is {num_experts!r} -- cannot compute active-vs-total params"
+                )
             k = cfg.get("num_experts_per_tok")
             if k is None:
                 raise UnsupportedModelError(

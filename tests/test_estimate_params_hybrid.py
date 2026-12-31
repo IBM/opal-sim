@@ -1,6 +1,6 @@
 import pytest
 
-from opal.llm_inference.config_loader import estimate_params
+from opal.llm_inference.config_loader import UnsupportedModelError, estimate_params
 
 
 def _base_hybrid_cfg(pattern):
@@ -46,3 +46,25 @@ def test_estimate_params_accepts_dense_mlp_pattern_token():
     est = estimate_params(cfg)
     assert est.moe is None
     assert est.total == est.active > 0
+
+
+def test_estimate_params_mixed_dense_and_moe_pattern():
+    cfg = _base_hybrid_cfg("M-E*")
+    cfg["intermediate_size"] = 256
+    est = estimate_params(cfg)
+    assert est.moe is not None
+    assert est.moe.moe_layers == 1
+    assert est.total > est.active > 0
+
+
+def test_estimate_params_mixed_dense_requires_intermediate_size():
+    cfg = _base_hybrid_cfg("M-E*")
+    with pytest.raises(UnsupportedModelError):
+        estimate_params(cfg)
+
+
+def test_estimate_params_moe_token_rejects_zero_experts():
+    cfg = _base_hybrid_cfg("MEM*")
+    cfg["n_routed_experts"] = 0
+    with pytest.raises(UnsupportedModelError):
+        estimate_params(cfg)
